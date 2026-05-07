@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ViT Patch Embedding Visualizer</title>
+  <meta name="description" content="Visualize Vision Transformer patch embeddings in 3D space with interactive scatter plot" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Header -->
+    <header id="header">
+      <div class="header-left">
+        <div class="logo">
+          <span class="logo-icon">⬡</span>
+          <span class="logo-text">ViT Patch <span class="accent">Embedding</span> Visualizer</span>
+        </div>
+        <div id="status-badge" class="status-badge idle">● Ready</div>
+      </div>
+      <div class="header-right">
+        <div class="method-switcher">
+          <span class="switcher-label">Reduction Method</span>
+          <div class="method-buttons">
+            <button id="btn-pca"  class="method-btn active" data-method="pca">PCA</button>
+            <button id="btn-umap" class="method-btn" data-method="umap">UMAP</button>
+            <button id="btn-tsne" class="method-btn" data-method="tsne">t-SNE</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Layout -->
+    <main id="main">
+      <!-- Left Panel: Image Upload + Grid Preview -->
+      <section id="left-panel">
+        <div class="panel-header">
+          <h2>Image Input</h2>
+          <span class="panel-sub">ViT-B/16 · 14×14 patches per image</span>
+        </div>
+
+        <!-- Upload zone -->
+        <div id="upload-zone" class="upload-zone">
+          <input type="file" id="file-input" accept="image/*" multiple hidden />
+          <div class="upload-content">
+            <div class="upload-icon">🖼️</div>
+            <p class="upload-text">Drop image here or <span class="link" id="browse-btn">browse</span></p>
+            <p class="upload-hint">Supports PNG / JPEG · Will resize to 224×224 · Multi-image supported</p>
+          </div>
+        </div>
+
+        <!-- Image list (populated by JS) -->
+        <div id="image-list" class="image-list hidden"></div>
+
+        <!-- Image + patch grid overlay -->
+        <div id="image-container" class="image-container hidden">
+          <canvas id="image-canvas"></canvas>
+          <canvas id="grid-overlay"></canvas>
+          <div id="patch-tooltip" class="patch-tooltip hidden">
+            <img id="tooltip-img" src="" alt="patch" />
+            <span id="tooltip-label"></span>
+          </div>
+        </div>
+
+        <!-- Info cards -->
+        <div id="info-cards" class="info-cards hidden">
+          <div class="info-card">
+            <span class="info-label">Images</span>
+            <span class="info-value" id="info-images">0</span>
+          </div>
+          <div class="info-card">
+            <span class="info-label">Patches</span>
+            <span class="info-value" id="info-patches">0</span>
+          </div>
+          <div class="info-card">
+            <span class="info-label">Method</span>
+            <span class="info-value" id="info-method">PCA</span>
+          </div>
+          <div class="info-card">
+            <span class="info-label">Time</span>
+            <span class="info-value" id="info-time">—</span>
+          </div>
+        </div>
+
+        <!-- Run button -->
+        <button id="run-btn" class="run-btn hidden">
+          <span class="run-icon">▶</span>
+          <span>Visualize Embeddings</span>
+        </button>
+      </section>
+
+      <!-- Right Panel: 3D Scatter Plot -->
+      <section id="right-panel">
+        <div class="panel-header">
+          <h2>3D Embedding Space</h2>
+          <span class="panel-sub" id="right-sub">Upload an image to begin</span>
+        </div>
+
+        <div id="canvas-wrapper" class="canvas-wrapper">
+          <!-- Three.js renders here -->
+          <canvas id="three-canvas"></canvas>
+
+          <!-- Empty state -->
+          <div id="empty-state" class="empty-state">
+            <div class="empty-icon">⬡</div>
+            <p>Patch embeddings will appear here</p>
+            <p class="empty-hint">Each sphere = one 16×16 patch<br/>Color = mean patch color</p>
+          </div>
+
+          <!-- Loading overlay -->
+          <div id="loading-overlay" class="loading-overlay hidden">
+            <div class="spinner"></div>
+            <p id="loading-text">Extracting embeddings…</p>
+          </div>
+
+          <!-- Hover tooltip in 3D -->
+          <div id="hover-card" class="hover-card hidden">
+            <img id="hover-img" src="" alt="patch" />
+            <div class="hover-info">
+              <div id="hover-label" class="hover-label">Patch #0</div>
+              <div id="hover-pos" class="hover-pos">Row 0, Col 0</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Axes legend -->
+        <div id="axes-legend" class="axes-legend hidden">
+          <span class="axis-x">X</span>
+          <span class="axis-y">Y</span>
+          <span class="axis-z">Z</span>
+          <span class="legend-hint">Scroll to zoom · Drag to rotate</span>
+        </div>
+
+        <!-- Image color legend -->
+        <div id="image-legend" class="image-legend hidden"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Three.js + OrbitControls via CDN -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
