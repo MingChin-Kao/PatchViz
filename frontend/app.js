@@ -92,6 +92,7 @@ function resizeRenderer() {
   const wrapper = threeCanvas.parentElement;
   const w = wrapper.clientWidth;
   const h = wrapper.clientHeight;
+  if (w === 0 || h === 0) return; // guard: skip while layout is in transition
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
@@ -104,9 +105,9 @@ resizeRenderer();
 function animate() {
   requestAnimationFrame(animate);
   controls.update();
+  animEngine.tick();
   renderer.render(scene, camera);
 }
-animate();
 
 // ── Upload interactions ───────────────────────────────────────────────────────
 browseBtn.addEventListener("click", (e) => { e.stopPropagation(); fileInput.click(); });
@@ -394,6 +395,7 @@ async function runVisualization() {
 
     await buildScatterPlot(data.points_3d, data.patch_images_b64, data.image_indices);
     renderImageLegend();
+    rebuildParticles(); // refresh bounds after new data
 
     setStatus("done");
     rightSub.textContent = `${data.points_3d.length} patches · ${state.images.length} images · ${data.method.toUpperCase()} · ${data.elapsed_ms} ms`;
@@ -411,6 +413,7 @@ async function runVisualization() {
 
 // ── Patch texture factory ─────────────────────────────────────────────────────
 const SPRITE_SCALE = 0.072;  // world-unit size of each thumbnail
+let currentSpriteScale = SPRITE_SCALE;
 
 function createPatchTexture(b64, borderColor = "rgba(255,255,255,0.5)", highlight = false) {
   return new Promise((resolve) => {
@@ -477,7 +480,7 @@ async function buildScatterPlot(points, images, imageIndices) {
     });
     const sprite = new THREE.Sprite(mat);
     sprite.position.set(x, y, z);
-    sprite.scale.setScalar(SPRITE_SCALE);
+    sprite.scale.setScalar(currentSpriteScale);
     sprite.userData = { index: i, imageIdx: imageIndices[i] };
     pointsGroup.add(sprite);
     sphereMeshes.push(sprite);
@@ -562,7 +565,7 @@ threeCanvas.addEventListener("click", (e) => {
 function highlightSphere(idx) {
   const sprite = sphereMeshes[idx];
   if (!sprite) return;
-  sprite.scale.setScalar(SPRITE_SCALE * 2.2);
+  sprite.scale.setScalar(currentSpriteScale * 2.2);
   const imgIdx = sprite.userData.imageIdx;
   const color  = IMAGE_COLORS[imgIdx % IMAGE_COLORS.length];
   createPatchTexture(state.patchImagesB64[idx], color, true).then((tex) => {
@@ -575,7 +578,7 @@ function highlightSphere(idx) {
 function resetSphere(idx) {
   const sprite = sphereMeshes[idx];
   if (!sprite) return;
-  sprite.scale.setScalar(SPRITE_SCALE);
+  sprite.scale.setScalar(currentSpriteScale);
   const imgIdx = sprite.userData.imageIdx;
   const color  = IMAGE_COLORS[imgIdx % IMAGE_COLORS.length];
   createPatchTexture(state.patchImagesB64[idx], color, false).then((tex) => {
@@ -607,3 +610,774 @@ function showLoading(show, text = "") {
     loadingOverlay.classList.add("hidden");
   }
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// SETTINGS + ANIMATION ENGINE
+// ══════════════════════════════════════════════════════════════════════════════
+
+// ── Sprite size update ────────────────────────────────────────────────────────
+function updateAllSpriteSizes(scale) {
+  currentSpriteScale = scale;
+  sphereMeshes.forEach((s, i) => {
+    if (i !== lastHovered) s.scale.setScalar(scale);
+  });
+}
+
+// ── Focus Mode ────────────────────────────────────────────────────────────────
+function setFocusMode(on) {
+  // Disconnect observer so intermediate h=0 frames don't corrupt camera
+  resizeObs.disconnect();
+  document.getElementById("app").classList.toggle("focus-mode", on);
+  // Re-attach and resize once layout is fully settled
+  setTimeout(() => {
+    resizeObs.observe(threeCanvas.parentElement);
+    resizeRenderer();
+  }, 200);
+}
+
+// ── Easing Functions ──────────────────────────────────────────────────────────
+const easings = {
+  linear:         t => t,
+  easeInCubic:    t => t * t * t,
+  easeOutCubic:   t => 1 - Math.pow(1 - t, 3),
+  easeInOutCubic: t => t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2,
+};
+
+// ── Animation Generators ──────────────────────────────────────────────────────
+function genRotate(cam, target, opts = {}) {
+  const { degrees = 360, axis = "y", duration = 5000, easing = "linear" } = opts;
+  const angle = (degrees * Math.PI) / 180;
+  const rel = { x: cam.x - target.x, y: cam.y - target.y, z: cam.z - target.z };
+  return {
+    duration, easing,
+    metadata: { type: "rotate", degrees, axis, duration },
+    interpolate(t) {
+      const a = angle * t;
+      let r = { ...rel };
+      if (axis === "y") { r.x = rel.x*Math.cos(a) - rel.z*Math.sin(a); r.z = rel.x*Math.sin(a) + rel.z*Math.cos(a); }
+      else if (axis === "x") { r.y = rel.y*Math.cos(a) - rel.z*Math.sin(a); r.z = rel.y*Math.sin(a) + rel.z*Math.cos(a); }
+      else { r.x = rel.x*Math.cos(a) - rel.y*Math.sin(a); r.y = rel.x*Math.sin(a) + rel.y*Math.cos(a); }
+      return { cameraPos: { x: r.x+target.x, y: r.y+target.y, z: r.z+target.z }, targetPos: { ...target } };
+    }
+  };
+}
+
+function genZoom(cam, target, opts = {}) {
+  const { factor = 2.0, duration = 3000, easing = "easeInOutCubic" } = opts;
+  const dir  = { x: cam.x-target.x, y: cam.y-target.y, z: cam.z-target.z };
+  const dist = Math.sqrt(dir.x**2 + dir.y**2 + dir.z**2) || 0.001;
+  const nd   = { x: dir.x/dist, y: dir.y/dist, z: dir.z/dist };
+  const targetDist = dist / factor;
+  return {
+    duration, easing,
+    metadata: { type: "zoom", factor, duration },
+    interpolate(t) {
+      const d = dist + (targetDist - dist) * t;
+      return { cameraPos: { x: target.x+nd.x*d, y: target.y+nd.y*d, z: target.z+nd.z*d }, targetPos: { ...target } };
+    }
+  };
+}
+
+function genSpiral(cam, target, opts = {}) {
+  const { direction = "up", rotations = 2, heightChange = 1.5, duration = 6000, easing = "linear" } = opts;
+  const totalAngle = rotations * 2 * Math.PI;
+  const heightDelta = direction === "up" ? heightChange : -heightChange;
+  const rel = { x: cam.x - target.x, y: cam.y - target.y, z: cam.z - target.z };
+  return {
+    duration, easing,
+    metadata: { type: "spiral", direction, rotations, heightChange, duration },
+    interpolate(t) {
+      const a = totalAngle * t;
+      const hOff = direction === "oscillate" ? Math.sin(t*2*Math.PI)*Math.abs(heightChange) : heightDelta * t;
+      const r = { x: rel.x*Math.cos(a) - rel.z*Math.sin(a), y: rel.y + hOff, z: rel.x*Math.sin(a) + rel.z*Math.cos(a) };
+      return { cameraPos: { x: r.x+target.x, y: r.y+target.y, z: r.z+target.z }, targetPos: { ...target } };
+    }
+  };
+}
+
+function genWander(cam, target, opts = {}) {
+  const { amplitude = 1.0, frequency = 0.5, duration = 8000, easing = "linear" } = opts;
+  return {
+    duration, easing,
+    metadata: { type: "wander", amplitude, frequency, duration },
+    interpolate(t) {
+      const a1 = amplitude * Math.sin(t * frequency * Math.PI * 2);
+      const a2 = amplitude * 0.7 * Math.sin(t * frequency * Math.PI * 3.17);
+      const a3 = amplitude * 0.5 * Math.sin(t * frequency * Math.PI * 5.31);
+      return {
+        cameraPos: { x: cam.x + a1, y: cam.y + a2, z: cam.z + a3 },
+        targetPos: { x: target.x + a1*0.3, y: target.y + a2*0.3, z: target.z + a3*0.3 }
+      };
+    }
+  };
+}
+
+const GENERATORS = { rotate: genRotate, zoom: genZoom, spiral: genSpiral, wander: genWander };
+
+// ── Animation Engine ──────────────────────────────────────────────────────────
+// ── Scene background + particles ────────────────────────────────────────────
+let bgSettings = { startColor: '#111218', endColor: '#1f2035', gradient: false };
+let particleMesh = null;
+let particleSettings = { enabled: false, count: 600, size: 1.5, color: '#a0a8c0' };
+
+function hexToThreeColor(hex) {
+  return new THREE.Color(hex);
+}
+
+function setSceneBackground() {
+  if (bgSettings.gradient) {
+    // Draw gradient onto a canvas and use as texture
+    const sz  = 512;
+    const cnv = document.createElement('canvas');
+    cnv.width = sz; cnv.height = sz;
+    const ctx = cnv.getContext('2d');
+    const grad = ctx.createLinearGradient(0, 0, sz, sz);
+    grad.addColorStop(0, bgSettings.startColor);
+    grad.addColorStop(1, bgSettings.endColor);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, sz, sz);
+    const tex = new THREE.CanvasTexture(cnv);
+    scene.background = tex;
+    renderer.setClearColor(0x000000, 0);
+  } else {
+    scene.background = hexToThreeColor(bgSettings.startColor);
+    renderer.setClearColor(bgSettings.startColor, 1);
+  }
+}
+
+function rebuildParticles() {
+  // Remove old particle mesh
+  if (particleMesh) { scene.remove(particleMesh); particleMesh.geometry.dispose(); particleMesh.material.dispose(); particleMesh = null; }
+  if (!particleSettings.enabled) return;
+
+  // Determine bounds from current scatter points, or fall back to unit cube
+  const pts  = state.points3d;
+  let xMin = -5, xMax = 5, yMin = -5, yMax = 5, zMin = -5, zMax = 5;
+  if (pts.length) {
+    xMin = Math.min(...pts.map(p => p[0])); xMax = Math.max(...pts.map(p => p[0]));
+    yMin = Math.min(...pts.map(p => p[1])); yMax = Math.max(...pts.map(p => p[1]));
+    zMin = Math.min(...pts.map(p => p[2])); zMax = Math.max(...pts.map(p => p[2]));
+  }
+  const EXP = 3.0;
+  const rx = (xMax - xMin) * EXP, ry = (yMax - yMin) * EXP, rz = (zMax - zMin) * EXP;
+  const cx = (xMin + xMax) / 2,   cy = (yMin + yMax) / 2,   cz = (zMin + zMax) / 2;
+
+  const n   = particleSettings.count;
+  const pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    pos[i*3]   = cx + (Math.random() - 0.5) * rx;
+    pos[i*3+1] = cy + (Math.random() - 0.5) * ry;
+    pos[i*3+2] = cz + (Math.random() - 0.5) * rz;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    size:            particleSettings.size * 0.04,
+    color:           new THREE.Color(particleSettings.color),
+    transparent:     true,
+    opacity:         0.7,
+    sizeAttenuation: true,
+    depthWrite:      false,
+  });
+  particleMesh = new THREE.Points(geo, mat);
+  scene.add(particleMesh);
+}
+
+const BLEND_MS = 350; // crossfade window at each step boundary
+
+function lerpState(a, b, t) {
+  return {
+    cameraPos: {
+      x: a.cameraPos.x + (b.cameraPos.x - a.cameraPos.x) * t,
+      y: a.cameraPos.y + (b.cameraPos.y - a.cameraPos.y) * t,
+      z: a.cameraPos.z + (b.cameraPos.z - a.cameraPos.z) * t,
+    },
+    targetPos: {
+      x: a.targetPos.x + (b.targetPos.x - a.targetPos.x) * t,
+      y: a.targetPos.y + (b.targetPos.y - a.targetPos.y) * t,
+      z: a.targetPos.z + (b.targetPos.z - a.targetPos.z) * t,
+    }
+  };
+}
+
+const animEngine = (() => {
+  const seq = {
+    isPlaying: false, isPaused: false,
+    keyframes: [], startTime: 0, elapsedBeforePause: 0,
+    loop: false, speed: 1.0, totalDuration: 0
+  };
+
+  function calcTotal(kfs) { return kfs.reduce((s, kf) => s + (kf.duration || 3000), 0); }
+
+  function hydrateKeyframes(rawFrames) {
+    let curCam = camera.position.clone();
+    let curTgt = controls.target.clone();
+    return rawFrames.map(frame => {
+      const gen = GENERATORS[frame.metadata?.type];
+      if (gen) {
+        const sCam = { x: curCam.x, y: curCam.y, z: curCam.z };
+        const sTgt = { x: curTgt.x, y: curTgt.y, z: curTgt.z };
+        const kf   = gen(sCam, sTgt, { ...frame.metadata, duration: frame.duration, easing: frame.easing });
+        const end  = kf.interpolate(1);
+        curCam.set(end.cameraPos.x, end.cameraPos.y, end.cameraPos.z);
+        curTgt.set(end.targetPos.x, end.targetPos.y, end.targetPos.z);
+        return kf;
+      }
+      // fallback linear lerp
+      const s = curCam.clone(), st = curTgt.clone();
+      const e  = new THREE.Vector3(frame.cameraPos?.x||0, frame.cameraPos?.y||0, frame.cameraPos?.z||0);
+      const et = new THREE.Vector3(frame.targetPos?.x||0, frame.targetPos?.y||0, frame.targetPos?.z||0);
+      curCam.copy(e); curTgt.copy(et);
+      return { ...frame, interpolate: t => ({ cameraPos: new THREE.Vector3().lerpVectors(s, e, t), targetPos: new THREE.Vector3().lerpVectors(st, et, t) }) };
+    });
+  }
+
+  return {
+    play(rawFrames, options = {}) {
+      if (!rawFrames?.length) return;
+      const kfs = hydrateKeyframes(rawFrames);
+      seq.isPlaying = true; seq.isPaused = false;
+      seq.keyframes = kfs; seq.startTime = performance.now();
+      seq.elapsedBeforePause = 0;
+      seq.loop  = options.loop  || false;
+      seq.speed = options.speed || 1.0;
+      seq.totalDuration = calcTotal(kfs);
+      controls.enabled = false;
+      animPanelSetPlaying(true);
+    },
+    pause() {
+      if (!seq.isPlaying || seq.isPaused) return;
+      seq.elapsedBeforePause = (performance.now() - seq.startTime) * seq.speed;
+      seq.isPaused = true;
+      animPanelSetPaused(true);
+    },
+    resume() {
+      if (!seq.isPlaying || !seq.isPaused) return;
+      seq.startTime = performance.now() - seq.elapsedBeforePause / seq.speed;
+      seq.isPaused = false;
+      animPanelSetPaused(false);
+    },
+    stop() {
+      seq.isPlaying = false; seq.isPaused = false;
+      controls.enabled = true;
+      setFocusMode(false);
+      animPanelSetPlaying(false);
+    },
+    setSpeed(s) {
+      if (seq.isPlaying && !seq.isPaused) {
+        const elapsed = (performance.now() - seq.startTime) * seq.speed;
+        seq.speed = s;
+        seq.startTime = performance.now() - elapsed / s;
+      } else { seq.speed = s; }
+    },
+    getState() {
+      const currentTime = seq.isPlaying
+        ? Math.min((performance.now() - seq.startTime) * seq.speed, seq.totalDuration)
+        : 0;
+      return { isPlaying: seq.isPlaying, isPaused: seq.isPaused, currentTime, totalDuration: seq.totalDuration };
+    },
+    tick() {
+      if (!seq.isPlaying || seq.isPaused || !seq.keyframes.length) return;
+      const elapsed = (performance.now() - seq.startTime) * seq.speed;
+      if (elapsed >= seq.totalDuration) {
+        if (seq.loop) {
+          seq.startTime = performance.now();
+        } else {
+          const last = seq.keyframes[seq.keyframes.length - 1];
+          const end  = last.interpolate(1);
+          camera.position.set(end.cameraPos.x, end.cameraPos.y, end.cameraPos.z);
+          controls.target.set(end.targetPos.x, end.targetPos.y, end.targetPos.z);
+          this.stop();
+        }
+        return;
+      }
+      let acc = 0;
+      for (let i = 0; i < seq.keyframes.length; i++) {
+        const kf  = seq.keyframes[i];
+        const dur = kf.duration || 3000;
+        if (elapsed <= acc + dur) {
+          const localT = (elapsed - acc) / dur;
+          const easeFn = easings[kf.easing || "easeInOutCubic"] || easings.linear;
+          const t  = easeFn(Math.max(0, Math.min(1, localT)));
+          let st   = kf.interpolate(t);
+
+          // ── Crossfade into the next step during the last BLEND_MS ──────────
+          const nextKf = seq.keyframes[i + 1];
+          if (nextKf) {
+            const timeLeft = (acc + dur) - elapsed;
+            if (timeLeft < BLEND_MS) {
+              const blendT   = easings.easeInOutCubic(1 - timeLeft / BLEND_MS);
+              const nextSt   = nextKf.interpolate(0);
+              st = lerpState(st, nextSt, blendT);
+            }
+          }
+
+          camera.position.set(st.cameraPos.x, st.cameraPos.y, st.cameraPos.z);
+          controls.target.set(st.targetPos.x, st.targetPos.y, st.targetPos.z);
+          camera.lookAt(controls.target);
+          break;
+        }
+        acc += dur;
+      }
+    }
+  };
+})();
+
+// ── LocalStorage ──────────────────────────────────────────────────────────────
+function loadSavedAnimations() {
+  try { return JSON.parse(localStorage.getItem("vit_animations") || "[]"); }
+  catch { return []; }
+}
+function persistAnimations() {
+  localStorage.setItem("vit_animations", JSON.stringify(savedAnimations));
+}
+
+// ── Settings Panel ────────────────────────────────────────────────────────────
+// ── Display Settings persistence ──────────────────────────────────────────────
+const DS_KEY = "vit_display_settings";
+
+function saveDisplaySettings() {
+  const s = {
+    spriteSize:      parseFloat(document.getElementById("sl-sprite").value),
+    autoRotate:      document.getElementById("cb-autorotate").checked,
+    rotateSpeed:     parseFloat(document.getElementById("sl-rotspeed").value),
+    showAxes:        document.getElementById("cb-axes").checked,
+    showAnimPanel:   document.getElementById("cb-animshow").checked,
+    bgStartColor:    document.getElementById("cp-bg-start").value,
+    bgEndColor:      document.getElementById("cp-bg-end").value,
+    bgGradient:      document.getElementById("cb-bg-gradient").checked,
+    particlesEnabled: document.getElementById("cb-particles").checked,
+    particleCount:   parseInt(document.getElementById("sl-pcount").value),
+    particleSize:    parseFloat(document.getElementById("sl-psize").value),
+    particleColor:   document.getElementById("cp-pcolor").value,
+  };
+  localStorage.setItem(DS_KEY, JSON.stringify(s));
+}
+
+function loadDisplaySettings() {
+  try { return JSON.parse(localStorage.getItem(DS_KEY) || "null"); }
+  catch { return null; }
+}
+
+function initSettingsPanel() {
+  const toggle = document.getElementById("settings-toggle");
+  const panel  = document.getElementById("settings-panel");
+  const close  = document.getElementById("settings-close");
+  toggle.addEventListener("click", () => panel.classList.toggle("hidden"));
+  close.addEventListener("click",  () => panel.classList.add("hidden"));
+
+  // ── Restore saved values into DOM ─────────────────────────────────────────
+  const saved = loadDisplaySettings();
+  if (saved) {
+    if (saved.spriteSize      != null) document.getElementById("sl-sprite").value      = saved.spriteSize;
+    if (saved.autoRotate      != null) document.getElementById("cb-autorotate").checked = saved.autoRotate;
+    if (saved.rotateSpeed     != null) document.getElementById("sl-rotspeed").value     = saved.rotateSpeed;
+    if (saved.showAxes        != null) document.getElementById("cb-axes").checked       = saved.showAxes;
+    if (saved.showAnimPanel   != null) document.getElementById("cb-animshow").checked   = saved.showAnimPanel;
+    if (saved.bgStartColor)            document.getElementById("cp-bg-start").value     = saved.bgStartColor;
+    if (saved.bgEndColor)              document.getElementById("cp-bg-end").value       = saved.bgEndColor;
+    if (saved.bgGradient      != null) document.getElementById("cb-bg-gradient").checked = saved.bgGradient;
+    if (saved.particlesEnabled != null) document.getElementById("cb-particles").checked = saved.particlesEnabled;
+    if (saved.particleCount   != null) document.getElementById("sl-pcount").value       = saved.particleCount;
+    if (saved.particleSize    != null) document.getElementById("sl-psize").value        = saved.particleSize;
+    if (saved.particleColor)           document.getElementById("cp-pcolor").value       = saved.particleColor;
+  }
+
+  // ── Sprite Size ───────────────────────────────────────────────────────────
+  const slSprite  = document.getElementById("sl-sprite");
+  const lblSprite = document.getElementById("lbl-sprite");
+  function applySpriteSize() {
+    const v = parseFloat(slSprite.value);
+    lblSprite.textContent = v.toFixed(3);
+    updateAllSpriteSizes(v);
+    saveDisplaySettings();
+  }
+  slSprite.addEventListener("input", applySpriteSize);
+  applySpriteSize();
+
+  // ── Auto Rotate ───────────────────────────────────────────────────────────
+  const cbAutoRotate = document.getElementById("cb-autorotate");
+  const rowRotSpeed  = document.getElementById("row-rotspeed");
+  function syncAutoRotate() {
+    controls.autoRotate = cbAutoRotate.checked;
+    rowRotSpeed.classList.toggle("fp-hidden-row", !cbAutoRotate.checked);
+    saveDisplaySettings();
+  }
+  cbAutoRotate.addEventListener("change", syncAutoRotate);
+  syncAutoRotate();
+
+  const slRotSpeed  = document.getElementById("sl-rotspeed");
+  const lblRotSpeed = document.getElementById("lbl-rotspeed");
+  function applyRotSpeed() {
+    controls.autoRotateSpeed = parseFloat(slRotSpeed.value);
+    lblRotSpeed.textContent  = parseFloat(slRotSpeed.value).toFixed(1);
+    saveDisplaySettings();
+  }
+  slRotSpeed.addEventListener("input", applyRotSpeed);
+  applyRotSpeed();
+
+  // ── Show Axes ─────────────────────────────────────────────────────────────
+  const cbAxes = document.getElementById("cb-axes");
+  function applyAxes() { axesHelper.visible = cbAxes.checked; saveDisplaySettings(); }
+  cbAxes.addEventListener("change", applyAxes);
+  applyAxes();
+
+  // ── Show Animation Panel ──────────────────────────────────────────────────
+  const cbAnimShow = document.getElementById("cb-animshow");
+  function applyAnimShow() {
+    document.getElementById("anim-panel").classList.toggle("hidden", !cbAnimShow.checked);
+    saveDisplaySettings();
+  }
+  cbAnimShow.addEventListener("change", applyAnimShow);
+  applyAnimShow();
+
+  // ── Background ────────────────────────────────────────────────────────────
+  const cpBgStart  = document.getElementById("cp-bg-start");
+  const cpBgEnd    = document.getElementById("cp-bg-end");
+  const cbGradient = document.getElementById("cb-bg-gradient");
+  function applyBg() {
+    bgSettings.startColor = cpBgStart.value;
+    bgSettings.endColor   = cpBgEnd.value;
+    bgSettings.gradient   = cbGradient.checked;
+    setSceneBackground();
+    saveDisplaySettings();
+  }
+  function syncGradientEnd() {
+    cpBgEnd.style.opacity = cbGradient.checked ? "1" : "0.35";
+    applyBg();
+  }
+  cpBgStart.addEventListener("input",   applyBg);
+  cpBgEnd.addEventListener("input",     applyBg);
+  cbGradient.addEventListener("change", syncGradientEnd);
+  syncGradientEnd();
+
+  // ── Particles ─────────────────────────────────────────────────────────────
+  const cbParticles  = document.getElementById("cb-particles");
+  const rowParticles = document.getElementById("row-particles");
+  const slPcount     = document.getElementById("sl-pcount");
+  const lblPcount    = document.getElementById("lbl-pcount");
+  const slPsize      = document.getElementById("sl-psize");
+  const lblPsize     = document.getElementById("lbl-psize");
+  const cpPcolor     = document.getElementById("cp-pcolor");
+
+  function applyParticleToggle() {
+    particleSettings.enabled = cbParticles.checked;
+    rowParticles.style.display = cbParticles.checked ? "flex" : "none";
+    rebuildParticles();
+    saveDisplaySettings();
+  }
+  cbParticles.addEventListener("change", applyParticleToggle);
+  applyParticleToggle();
+
+  function applyParticleCount() {
+    lblPcount.textContent  = slPcount.value;
+    particleSettings.count = parseInt(slPcount.value);
+    if (particleSettings.enabled) rebuildParticles();
+    saveDisplaySettings();
+  }
+  slPcount.addEventListener("input", applyParticleCount);
+  applyParticleCount();
+
+  function applyParticleSize() {
+    lblPsize.textContent = parseFloat(slPsize.value).toFixed(1);
+    particleSettings.size = parseFloat(slPsize.value);
+    if (particleMesh) particleMesh.material.size = particleSettings.size * 0.04;
+    saveDisplaySettings();
+  }
+  slPsize.addEventListener("input", applyParticleSize);
+  applyParticleSize();
+
+  cpPcolor.addEventListener("input", () => {
+    particleSettings.color = cpPcolor.value;
+    if (particleMesh) particleMesh.material.color.set(cpPcolor.value);
+    saveDisplaySettings();
+  });
+}
+
+// ── Animation Panel ───────────────────────────────────────────────────────────
+let animPanelLoop   = false;
+let savedAnimations = loadSavedAnimations();
+let currentAnimation = null;
+
+function initAnimPanel() {
+  populateAnimSelect();
+
+  const animSelect = document.getElementById("anim-select");
+  const editBtn    = document.getElementById("anim-edit-btn");
+  const delBtn     = document.getElementById("anim-del-btn");
+  const newBtn     = document.getElementById("anim-new-btn");
+  const playBtn    = document.getElementById("anim-play-btn");
+  const stopBtn    = document.getElementById("anim-stop-btn");
+  const loopBtn    = document.getElementById("anim-loop-btn");
+  const slSpeed    = document.getElementById("sl-aspeed");
+  const lblSpeed   = document.getElementById("lbl-aspeed");
+
+  animSelect.addEventListener("change", () => {
+    currentAnimation = savedAnimations.find(a => a.name === animSelect.value) || null;
+    editBtn.disabled = delBtn.disabled = !currentAnimation;
+  });
+
+  newBtn.addEventListener("click",  () => openEditor(null));
+  editBtn.addEventListener("click", () => { if (currentAnimation) openEditor(currentAnimation); });
+  delBtn.addEventListener("click",  () => {
+    if (!currentAnimation) return;
+    if (!confirm(`Delete "${currentAnimation.name}"?`)) return;
+    savedAnimations   = savedAnimations.filter(a => a.name !== currentAnimation.name);
+    currentAnimation  = null;
+    persistAnimations();
+    populateAnimSelect();
+    editBtn.disabled = delBtn.disabled = true;
+  });
+
+  playBtn.addEventListener("click", () => {
+    const st = animEngine.getState();
+    if (st.isPlaying && !st.isPaused)  { animEngine.pause(); return; }
+    if (st.isPaused)                   { animEngine.resume(); return; }
+    if (!currentAnimation?.steps?.length) { alert("No animation selected. Create one first."); return; }
+    animEngine.play(currentAnimation.steps, { loop: animPanelLoop, speed: parseFloat(slSpeed.value) });
+    if (document.getElementById("cb-focus").checked) setFocusMode(true);
+  });
+
+  stopBtn.addEventListener("click", () => animEngine.stop());
+
+  document.getElementById("anim-present-btn").addEventListener("click", () => {
+    if (!currentAnimation?.steps?.length) { alert("No animation selected. Create one first."); return; }
+    setFocusMode(true);
+    animEngine.play(currentAnimation.steps, { loop: animPanelLoop, speed: parseFloat(slSpeed.value) });
+  });
+
+  loopBtn.addEventListener("click", () => {
+    animPanelLoop = !animPanelLoop;
+    loopBtn.classList.toggle("active", animPanelLoop);
+  });
+
+  slSpeed.addEventListener("input", () => {
+    const v = parseFloat(slSpeed.value);
+    lblSpeed.textContent = v.toFixed(2) + "×";
+    animEngine.setSpeed(v);
+  });
+
+  // Progress polling
+  setInterval(() => {
+    const st = animEngine.getState();
+    const fill = document.getElementById("anim-prog-fill");
+    const curT = document.getElementById("anim-cur-t");
+    const totT = document.getElementById("anim-tot-t");
+    if (st.totalDuration > 0) {
+      fill.style.width = Math.min(st.currentTime / st.totalDuration, 1) * 100 + "%";
+      curT.textContent = fmtTime(st.currentTime);
+      totT.textContent = fmtTime(st.totalDuration);
+    } else {
+      fill.style.width = "0%";
+      curT.textContent = "0:00";
+    }
+  }, 100);
+}
+
+function fmtTime(ms) {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s/60)}:${(s%60).toString().padStart(2, "0")}`;
+}
+
+function animPanelSetPlaying(playing) {
+  const playBtn = document.getElementById("anim-play-btn");
+  const stopBtn = document.getElementById("anim-stop-btn");
+  if (playing) { playBtn.textContent = "⏸"; playBtn.classList.add("is-pause");    stopBtn.disabled = false; }
+  else         { playBtn.textContent = "▶"; playBtn.classList.remove("is-pause"); stopBtn.disabled = true;  }
+}
+function animPanelSetPaused(paused) {
+  const playBtn = document.getElementById("anim-play-btn");
+  playBtn.textContent = paused ? "▶" : "⏸";
+  playBtn.classList.toggle("is-pause", !paused);
+}
+
+function populateAnimSelect() {
+  const sel = document.getElementById("anim-select");
+  sel.innerHTML = '<option value="">— Select Animation —</option>';
+  savedAnimations.forEach(a => {
+    const opt = document.createElement("option");
+    opt.value = a.name; opt.textContent = a.name;
+    sel.appendChild(opt);
+  });
+  if (currentAnimation) sel.value = currentAnimation.name;
+}
+
+// ── Animation Editor ──────────────────────────────────────────────────────────
+let editorSteps  = [];
+let editingName  = null;
+
+const STEP_DEFAULTS = {
+  rotate: { degrees: 360, axis: "y",  duration: 5000, easing: "linear" },
+  zoom:   { factor: 2.0,              duration: 3000, easing: "easeInOutCubic" },
+  spiral: { direction: "up", rotations: 2, heightChange: 1.5, duration: 6000, easing: "linear" },
+  wander: { amplitude: 1.0, frequency: 0.5, duration: 8000, easing: "linear" },
+};
+
+const STEP_PARAM_DEFS = {
+  rotate: [
+    { key: "degrees",  label: "Degrees",       type: "number", min: -720,  max: 720,   step: 15 },
+    { key: "axis",     label: "Axis",           type: "select", options: ["y","x","z"] },
+    { key: "duration", label: "Duration (ms)",  type: "number", min: 500,   max: 30000, step: 500 },
+    { key: "easing",   label: "Easing",         type: "select", options: ["linear","easeInCubic","easeOutCubic","easeInOutCubic"] },
+  ],
+  zoom: [
+    { key: "factor",   label: "Zoom Factor",    type: "number", min: 0.1,   max: 10,    step: 0.1 },
+    { key: "duration", label: "Duration (ms)",  type: "number", min: 500,   max: 30000, step: 500 },
+    { key: "easing",   label: "Easing",         type: "select", options: ["linear","easeInCubic","easeOutCubic","easeInOutCubic"] },
+  ],
+  spiral: [
+    { key: "rotations",   label: "Rotations",      type: "number", min: 0.25, max: 10, step: 0.25 },
+    { key: "direction",   label: "Direction",       type: "select", options: ["up","down","oscillate"] },
+    { key: "heightChange",label: "Height Change",   type: "number", min: 0.1,  max: 10, step: 0.1 },
+    { key: "duration",    label: "Duration (ms)",   type: "number", min: 500,  max: 30000, step: 500 },
+    { key: "easing",      label: "Easing",          type: "select", options: ["linear","easeInCubic","easeOutCubic","easeInOutCubic"] },
+  ],
+  wander: [
+    { key: "amplitude", label: "Amplitude",     type: "number", min: 0.1, max: 5,     step: 0.1 },
+    { key: "frequency", label: "Frequency",     type: "number", min: 0.1, max: 5,     step: 0.1 },
+    { key: "duration",  label: "Duration (ms)", type: "number", min: 500, max: 30000, step: 500 },
+    { key: "easing",    label: "Easing",        type: "select", options: ["linear","easeInCubic","easeOutCubic","easeInOutCubic"] },
+  ],
+};
+
+const NUM_KEYS = new Set(["degrees","factor","rotations","heightChange","amplitude","frequency","duration"]);
+
+function openEditor(anim) {
+  const nameInput = document.getElementById("aeb-name");
+  if (anim) {
+    editingName  = anim.name;
+    nameInput.value = anim.name;
+    editorSteps  = anim.steps.map(s => ({ type: s.type, params: { ...s.params } }));
+  } else {
+    editingName  = null;
+    nameInput.value = "";
+    editorSteps  = [];
+  }
+  renderEditorSteps();
+  document.getElementById("anim-editor").classList.remove("hidden");
+}
+
+function closeEditor() {
+  document.getElementById("anim-editor").classList.add("hidden");
+}
+
+function updateEditorTotal() {
+  const total = editorSteps.reduce((s, step) => s + (step.params.duration || 3000), 0);
+  const el = document.getElementById("aeb-total-dur");
+  if (el) el.textContent = `Total: ${(total / 1000).toFixed(1)} s`;
+}
+
+function renderEditorSteps() {
+  const container = document.getElementById("aeb-steps");
+  if (!editorSteps.length) {
+    container.innerHTML = '<div class="aeb-empty">No steps yet. Add a step below.</div>';
+    updateEditorTotal();
+    return;
+  }
+  container.innerHTML = "";
+  editorSteps.forEach((step, idx) => {
+    const defs = STEP_PARAM_DEFS[step.type] || [];
+    const paramsHtml = defs.map(def => {
+      const val = step.params[def.key] ?? (STEP_DEFAULTS[step.type]?.[def.key] ?? "");
+      if (def.type === "select") {
+        const opts = def.options.map(o => `<option value="${o}"${o===val?" selected":""}>${o}</option>`).join("");
+        return `<div class="aeb-param"><label>${def.label}</label><select data-idx="${idx}" data-key="${def.key}">${opts}</select></div>`;
+      }
+      return `<div class="aeb-param"><label>${def.label}</label><input type="number" data-idx="${idx}" data-key="${def.key}" value="${val}" min="${def.min??""}" max="${def.max??""}" step="${def.step??1}" /></div>`;
+    }).join("");
+
+    const div = document.createElement("div");
+    div.className = "aeb-step";
+    div.innerHTML = `
+      <div class="aeb-step-head">
+        <span class="aeb-step-type ${step.type}">${step.type}</span>
+        <span class="aeb-step-dur">${((step.params.duration||3000)/1000).toFixed(1)}s</span>
+        <button class="aeb-step-mv aeb-mv-up" data-idx="${idx}" title="Move up">↑</button>
+        <button class="aeb-step-mv aeb-mv-dn" data-idx="${idx}" title="Move down">↓</button>
+        <button class="aeb-step-remove" data-idx="${idx}" title="Remove">✕</button>
+      </div>
+      <div class="aeb-step-params">${paramsHtml}</div>
+    `;
+    container.appendChild(div);
+  });
+
+  container.querySelectorAll("input[data-idx], select[data-idx]").forEach(el => {
+    el.addEventListener("change", () => {
+      const i   = parseInt(el.dataset.idx);
+      const key = el.dataset.key;
+      editorSteps[i].params[key] = NUM_KEYS.has(key) ? parseFloat(el.value) : el.value;
+      if (key === "duration") {
+        const dur = container.querySelectorAll(".aeb-step")[i]?.querySelector(".aeb-step-dur");
+        if (dur) dur.textContent = (parseFloat(el.value)/1000).toFixed(1) + "s";
+      }
+      updateEditorTotal();
+    });
+  });
+  container.querySelectorAll(".aeb-step-remove").forEach(btn => {
+    btn.addEventListener("click", () => { editorSteps.splice(parseInt(btn.dataset.idx), 1); renderEditorSteps(); });
+  });
+  container.querySelectorAll(".aeb-mv-up").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const i = parseInt(btn.dataset.idx);
+      if (i > 0) { [editorSteps[i-1], editorSteps[i]] = [editorSteps[i], editorSteps[i-1]]; renderEditorSteps(); }
+    });
+  });
+  container.querySelectorAll(".aeb-mv-dn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const i = parseInt(btn.dataset.idx);
+      if (i < editorSteps.length-1) { [editorSteps[i], editorSteps[i+1]] = [editorSteps[i+1], editorSteps[i]]; renderEditorSteps(); }
+    });
+  });
+  updateEditorTotal();
+}
+
+function initAnimEditor() {
+  document.getElementById("aeb-close").addEventListener("click",  closeEditor);
+  document.getElementById("aeb-cancel").addEventListener("click", closeEditor);
+  document.getElementById("anim-editor").addEventListener("click", e => { if (e.target === document.getElementById("anim-editor")) closeEditor(); });
+
+  document.querySelectorAll(".aeb-add button[data-type]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const type = btn.dataset.type;
+      editorSteps.push({ type, params: { ...STEP_DEFAULTS[type] } });
+      renderEditorSteps();
+    });
+  });
+
+  document.getElementById("aeb-save").addEventListener("click", () => {
+    const name = document.getElementById("aeb-name").value.trim();
+    if (!name) { alert("Please enter a name for this animation."); return; }
+    if (!editorSteps.length) { alert("Please add at least one step."); return; }
+    const anim = {
+      name,
+      steps: editorSteps.map(s => ({
+        type:     s.type,
+        duration: s.params.duration || 3000,
+        easing:   s.params.easing   || "easeInOutCubic",
+        metadata: { type: s.type, ...s.params },
+        params:   { ...s.params },
+      }))
+    };
+    savedAnimations = savedAnimations.filter(a => a.name !== name && a.name !== editingName);
+    savedAnimations.push(anim);
+    persistAnimations();
+    currentAnimation = anim;
+    populateAnimSelect();
+    document.getElementById("anim-select").value = anim.name;
+    document.getElementById("anim-edit-btn").disabled = false;
+    document.getElementById("anim-del-btn").disabled  = false;
+    closeEditor();
+  });
+}
+
+// ── ESC exits focus mode ──────────────────────────────────────────────────────
+window.addEventListener("keydown", e => {
+  if (e.key === "Escape") { animEngine.stop(); setFocusMode(false); }
+});
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+initSettingsPanel();
+initAnimPanel();
+initAnimEditor();
+animate();
+

@@ -124,6 +124,92 @@
               <div id="hover-pos" class="hover-pos">Row 0, Col 0</div>
             </div>
           </div>
+
+          <!-- Settings toggle FAB -->
+          <button id="settings-toggle" class="canvas-fab" style="top:12px;right:12px" title="Display Settings">⚙</button>
+
+          <!-- Settings Panel -->
+          <div id="settings-panel" class="float-panel hidden" style="top:52px;right:12px">
+            <div class="fp-header">
+              <span>Display Settings</span>
+              <button id="settings-close" class="fp-close">✕</button>
+            </div>
+            <div class="fp-body">
+              <div class="fp-row">
+                <label class="fp-label">Sprite Size: <b id="lbl-sprite">0.072</b></label>
+                <input type="range" id="sl-sprite" min="0.02" max="0.18" step="0.005" value="0.072" class="fp-slider" />
+              </div>
+              <div class="fp-row">
+                <label class="fp-check"><input type="checkbox" id="cb-autorotate" /> Auto Rotate</label>
+              </div>
+              <div class="fp-row fp-indent" id="row-rotspeed">
+                <label class="fp-label">Speed: <b id="lbl-rotspeed">2.0</b></label>
+                <input type="range" id="sl-rotspeed" min="0.1" max="10.0" step="0.1" value="2.0" class="fp-slider" />
+              </div>
+              <div class="fp-row">
+                <label class="fp-check"><input type="checkbox" id="cb-axes" checked /> Show Axes</label>
+              </div>
+              <div class="fp-divider"></div>
+              <div class="fp-row fp-flex" style="align-items:center;gap:8px">
+                <label class="fp-label" style="flex:1;margin:0">Background</label>
+                <input type="color" id="cp-bg-start" value="#111218" title="Background colour" class="fp-colorpick" />
+                <label class="fp-check" style="font-size:11px;white-space:nowrap"><input type="checkbox" id="cb-bg-gradient" /> Gradient</label>
+                <input type="color" id="cp-bg-end" value="#1f2035" title="Gradient end colour" class="fp-colorpick" style="opacity:0.35" />
+              </div>
+              <div class="fp-row">
+                <label class="fp-check"><input type="checkbox" id="cb-particles" /> Background Particles</label>
+              </div>
+              <div id="row-particles" style="display:none;flex-direction:column;gap:8px;padding-top:4px">
+                <div class="fp-row fp-indent">
+                  <label class="fp-label">Count: <b id="lbl-pcount">600</b></label>
+                  <input type="range" id="sl-pcount" min="50" max="3000" step="50" value="600" class="fp-slider" />
+                </div>
+                <div class="fp-row fp-indent">
+                  <label class="fp-label">Size: <b id="lbl-psize">1.5</b></label>
+                  <input type="range" id="sl-psize" min="0.2" max="6.0" step="0.1" value="1.5" class="fp-slider" />
+                </div>
+                <div class="fp-row fp-indent fp-flex" style="align-items:center;gap:8px">
+                  <label class="fp-label" style="flex:1;margin:0">Colour</label>
+                  <input type="color" id="cp-pcolor" value="#a0a8c0" class="fp-colorpick" />
+                </div>
+              </div>
+              <div class="fp-divider"></div>
+              <div class="fp-row">
+                <label class="fp-check"><input type="checkbox" id="cb-animshow" /> Show Animation Panel</label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Animation Panel -->
+          <div id="anim-panel" class="float-panel hidden" style="bottom:12px;left:12px;width:280px">
+            <div class="fp-header">
+              <span>🎬 Camera Animation</span>
+              <button id="anim-new-btn" class="fp-icon-btn" title="Create New">＋</button>
+            </div>
+            <div class="fp-body">
+              <div class="fp-row fp-flex">
+                <select id="anim-select" class="fp-select"></select>
+                <button id="anim-edit-btn" class="fp-icon-btn" title="Edit" disabled>✎</button>
+                <button id="anim-del-btn" class="fp-icon-btn fp-danger" title="Delete" disabled>✕</button>
+              </div>
+              <div class="fp-row">
+                <label class="fp-check"><input type="checkbox" id="cb-focus" /> Focus Mode (Hide UI during playback)</label>
+              </div>
+              <div class="fp-row fp-flex fp-playctrl">
+                <button id="anim-play-btn" class="fp-play" title="Play">▶</button>
+                <button id="anim-stop-btn" class="fp-stop" disabled title="Stop">■</button>
+                <button id="anim-loop-btn" class="fp-loop" title="Loop">↺</button>
+                <span id="lbl-aspeed" class="fp-speed-lbl">1.0×</span>
+                <input type="range" id="sl-aspeed" min="0.25" max="3.0" step="0.25" value="1.0" class="fp-slider fp-speed-sl" />
+              </div>
+              <div class="fp-progress">
+                <div class="fp-progress-track"><div id="anim-prog-fill" class="fp-progress-fill" style="width:0%"></div></div>
+                <div class="fp-timerow"><span id="anim-cur-t">0:00</span><span id="anim-tot-t">0:00</span></div>
+              </div>
+              <div class="fp-divider"></div>
+              <button id="anim-present-btn" title="Hide all UI, play animation fullscreen. Press ESC to exit.">⬛ Present  <span class="fp-present-hint">ESC to exit</span></button>
+            </div>
+          </div>
         </div>
 
         <!-- Axes legend -->
@@ -138,6 +224,29 @@
         <div id="image-legend" class="image-legend hidden"></div>
       </section>
     </main>
+
+    <!-- Animation Editor Modal -->
+    <div id="anim-editor" class="anim-editor-overlay hidden">
+      <div class="anim-editor-box">
+        <div class="aeb-head">
+          <input id="aeb-name" class="aeb-name" placeholder="Animation name…" />
+          <button id="aeb-close">✕</button>
+        </div>
+        <div id="aeb-steps" class="aeb-steps"></div>
+        <div class="aeb-add">
+          <span>Add step:</span>
+          <button data-type="rotate">Rotate</button>
+          <button data-type="zoom">Zoom</button>
+          <button data-type="spiral">Spiral</button>
+          <button data-type="wander">Wander</button>
+        </div>
+        <div class="aeb-foot">
+          <span id="aeb-total-dur">Total: 0 s</span>
+          <button id="aeb-cancel">Cancel</button>
+          <button id="aeb-save" class="aeb-save-btn">Save</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Three.js + OrbitControls via CDN -->
