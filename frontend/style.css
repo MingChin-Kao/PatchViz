@@ -370,6 +370,22 @@ body {
   border-radius: 50%;
   flex-shrink: 0;
 }
+.img-thumb-colordot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid rgba(255,255,255,0.15);
+  padding: 0;
+  background: none;
+  cursor: pointer;
+  flex-shrink: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  overflow: hidden;
+}
+.img-thumb-colordot::-webkit-color-swatch-wrapper { padding: 0; }
+.img-thumb-colordot::-webkit-color-swatch { border: none; border-radius: 50%; }
+.img-thumb-colordot:hover { border-color: rgba(255,255,255,0.5); transform: scale(1.15); }
 .img-thumb-preview {
   width: 36px;
   height: 36px;

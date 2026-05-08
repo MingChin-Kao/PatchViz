@@ -12,6 +12,22 @@ const IMAGE_COLORS = [
   "#fb923c", "#f87171", "#facc15", "#a78bfa",
 ];
 
+// Per-image color overrides (idx -> hex string), persisted in localStorage
+let imageColorOverrides = {};
+let showPatchBorder = true;
+
+function getImageColor(idx) {
+  return imageColorOverrides[idx] ?? IMAGE_COLORS[idx % IMAGE_COLORS.length];
+}
+function persistImageColorOverrides() {
+  localStorage.setItem("vit_img_colors", JSON.stringify(imageColorOverrides));
+}
+function loadImageColorOverrides() {
+  try { return JSON.parse(localStorage.getItem("vit_img_colors") || "{}"); }
+  catch { return {}; }
+}
+imageColorOverrides = loadImageColorOverrides();
+
 // ── State ────────────────────────────────────────────────────────────────────
 let state = {
   images: [],              // [{file, dataUrl, name, preprocessedB64}, ...]
@@ -222,16 +238,25 @@ function renderImageList() {
   imageList.classList.remove("hidden");
   imageList.innerHTML = "";
   state.images.forEach((imgData, idx) => {
-    const color = IMAGE_COLORS[idx % IMAGE_COLORS.length];
+    const color = getImageColor(idx);
     const item = document.createElement("div");
     item.className = "image-thumb-item" + (idx === state.selectedImageIdx ? " selected" : "");
     item.style.setProperty("--img-color", color);
     item.innerHTML = `
-      <div class="img-thumb-dot" style="background:${color}"></div>
+      <input type="color" class="img-thumb-colordot" value="${color}" title="Click to change colour" />
       <img class="img-thumb-preview" src="${imgData.dataUrl}" alt="" />
       <span class="img-thumb-name">${imgData.name}</span>
       <button class="img-thumb-remove" title="Remove">✕</button>
     `;
+    const cp = item.querySelector(".img-thumb-colordot");
+    cp.addEventListener("click", e => e.stopPropagation());
+    cp.addEventListener("input", e => {
+      imageColorOverrides[idx] = e.target.value;
+      item.style.setProperty("--img-color", e.target.value);
+      persistImageColorOverrides();
+      renderImageLegend();
+      if (state.patchImagesB64.length) buildScatterPlot(state.points3d, state.patchImagesB64, state.imageIndices);
+    });
     item.addEventListener("click", (e) => {
       if (e.target.classList.contains("img-thumb-remove")) return;
       selectImage(idx);
@@ -248,7 +273,7 @@ function renderImageLegend() {
   if (!state.images.length) { imageLegend.classList.add("hidden"); return; }
   imageLegend.classList.remove("hidden");
   imageLegend.innerHTML = state.images.map((imgData, i) => {
-    const color = IMAGE_COLORS[i % IMAGE_COLORS.length];
+    const color = getImageColor(i);
     return `<span class="legend-item"><span class="legend-dot" style="background:${color}"></span><span class="legend-name">${imgData.name}</span></span>`;
   }).join("");
 }
@@ -286,7 +311,7 @@ function drawGridLines(highlightIdx = -1) {
       ctx.beginPath(); ctx.moveTo(0, i * cellH); ctx.lineTo(W, i * cellH); ctx.stroke();
     }
     // Highlight border
-    const hlColor = IMAGE_COLORS[state.selectedImageIdx % IMAGE_COLORS.length];
+    const hlColor = getImageColor(state.selectedImageIdx);
     ctx.strokeStyle = hlColor;
     ctx.lineWidth = 2;
     ctx.strokeRect(col * cellW + 1, row * cellH + 1, cellW - 2, cellH - 2);
@@ -431,18 +456,21 @@ function createPatchTexture(b64, borderColor = "rgba(255,255,255,0.5)", highligh
       ctx.fillStyle = "#111218";
       ctx.fillRect(0, 0, size, size);
 
-      // Patch image
-      ctx.drawImage(img, border, border, size - border * 2, size - border * 2);
+      // Patch image — no padding when border is hidden
+      const pad = (showPatchBorder || highlight) ? border : 0;
+      ctx.drawImage(img, pad, pad, size - pad * 2, size - pad * 2);
 
       // Border
-      ctx.strokeStyle = highlight ? "#ffffff" : borderColor;
-      ctx.lineWidth   = highlight ? 3 : 1.5;
-      if (highlight) {
-        ctx.shadowColor = borderColor;
-        ctx.shadowBlur  = 12;
+      if (showPatchBorder || highlight) {
+        ctx.strokeStyle = highlight ? "#ffffff" : borderColor;
+        ctx.lineWidth   = highlight ? 3 : 1.5;
+        if (highlight) {
+          ctx.shadowColor = borderColor;
+          ctx.shadowBlur  = 12;
+        }
+        ctx.strokeRect(border / 2, border / 2, size - border, size - border);
+        ctx.shadowBlur = 0;
       }
-      ctx.strokeRect(border / 2, border / 2, size - border, size - border);
-      ctx.shadowBlur = 0;
 
       resolve(new THREE.CanvasTexture(canvas));
     };
@@ -467,7 +495,7 @@ async function buildScatterPlot(points, images, imageIndices) {
 
   // Build all textures in parallel, border tinted by image index
   const textures = await Promise.all(images.map((b64, i) => {
-    const color = IMAGE_COLORS[imageIndices[i] % IMAGE_COLORS.length];
+    const color = getImageColor(imageIndices[i]);
     return createPatchTexture(b64, color, false);
   }));
 
@@ -567,7 +595,7 @@ function highlightSphere(idx) {
   if (!sprite) return;
   sprite.scale.setScalar(currentSpriteScale * 2.2);
   const imgIdx = sprite.userData.imageIdx;
-  const color  = IMAGE_COLORS[imgIdx % IMAGE_COLORS.length];
+  const color  = getImageColor(imgIdx);
   createPatchTexture(state.patchImagesB64[idx], color, true).then((tex) => {
     if (!tex) return;
     if (sprite.material.map) sprite.material.map.dispose();
@@ -580,7 +608,7 @@ function resetSphere(idx) {
   if (!sprite) return;
   sprite.scale.setScalar(currentSpriteScale);
   const imgIdx = sprite.userData.imageIdx;
-  const color  = IMAGE_COLORS[imgIdx % IMAGE_COLORS.length];
+  const color  = getImageColor(imgIdx);
   createPatchTexture(state.patchImagesB64[idx], color, false).then((tex) => {
     if (!tex) return;
     if (sprite.material.map) sprite.material.map.dispose();
@@ -942,6 +970,7 @@ function saveDisplaySettings() {
     autoRotate:      document.getElementById("cb-autorotate").checked,
     rotateSpeed:     parseFloat(document.getElementById("sl-rotspeed").value),
     showAxes:        document.getElementById("cb-axes").checked,
+    showPatchBorder: document.getElementById("cb-border").checked,
     showAnimPanel:   document.getElementById("cb-animshow").checked,
     bgStartColor:    document.getElementById("cp-bg-start").value,
     bgEndColor:      document.getElementById("cp-bg-end").value,
@@ -1021,6 +1050,18 @@ function initSettingsPanel() {
   function applyAxes() { axesHelper.visible = cbAxes.checked; saveDisplaySettings(); }
   cbAxes.addEventListener("change", applyAxes);
   applyAxes();
+
+  // ── Show Patch Borders ────────────────────────────────────────────────────
+  const cbBorder = document.getElementById("cb-border");
+  if (saved?.showPatchBorder != null) {
+    cbBorder.checked = saved.showPatchBorder;
+    showPatchBorder  = saved.showPatchBorder;
+  }
+  cbBorder.addEventListener("change", () => {
+    showPatchBorder = cbBorder.checked;
+    saveDisplaySettings();
+    if (state.patchImagesB64.length) buildScatterPlot(state.points3d, state.patchImagesB64, state.imageIndices);
+  });
 
   // ── Show Animation Panel ──────────────────────────────────────────────────
   const cbAnimShow = document.getElementById("cb-animshow");
