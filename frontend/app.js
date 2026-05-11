@@ -147,7 +147,7 @@ function addImages(files) {
   files.forEach((file) => {
     const reader = new FileReader();
     reader.onload = (e) => {
-      state.images.push({ file, dataUrl: e.target.result, name: file.name, preprocessedB64: null });
+      state.images.push({ file, dataUrl: e.target.result, name: file.name, preprocessedB64: null, visible: true });
       state.selectedImageIdx = state.images.length - 1;
       renderImageList();
       renderImageCanvas();
@@ -243,11 +243,20 @@ function renderImageList() {
     item.className = "image-thumb-item" + (idx === state.selectedImageIdx ? " selected" : "");
     item.style.setProperty("--img-color", color);
     item.innerHTML = `
+      <input type="checkbox" class="img-thumb-visibility" ${imgData.visible ? 'checked' : ''} title="Toggle visibility in 3D space" />
       <input type="color" class="img-thumb-colordot" value="${color}" title="Click to change colour" />
       <img class="img-thumb-preview" src="${imgData.dataUrl}" alt="" />
       <span class="img-thumb-name">${imgData.name}</span>
       <button class="img-thumb-remove" title="Remove">✕</button>
     `;
+
+    const visCb = item.querySelector(".img-thumb-visibility");
+    visCb.addEventListener("click", e => e.stopPropagation());
+    visCb.addEventListener("change", e => {
+      state.images[idx].visible = e.target.checked;
+      updatePointsVisibility();
+    });
+
     const cp = item.querySelector(".img-thumb-colordot");
     cp.addEventListener("click", e => e.stopPropagation());
     cp.addEventListener("input", e => {
@@ -266,6 +275,14 @@ function renderImageList() {
       removeImage(idx);
     });
     imageList.appendChild(item);
+  });
+}
+
+function updatePointsVisibility() {
+  if (!pointsGroup) return;
+  sphereMeshes.forEach(sprite => {
+    const imgIdx = sprite.userData.imageIdx;
+    sprite.visible = state.images[imgIdx] ? state.images[imgIdx].visible : false;
   });
 }
 
@@ -510,6 +527,7 @@ async function buildScatterPlot(points, images, imageIndices) {
     sprite.position.set(x, y, z);
     sprite.scale.setScalar(currentSpriteScale);
     sprite.userData = { index: i, imageIdx: imageIndices[i] };
+    sprite.visible = state.images[imageIndices[i]] ? state.images[imageIndices[i]].visible : true;
     pointsGroup.add(sprite);
     sphereMeshes.push(sprite);
   });
